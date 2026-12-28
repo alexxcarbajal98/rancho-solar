@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="16"
+    android:viewportHeight="16">
+    <!-- Pixel golden turnip/pumpkin crop -->
+    <path android:fillColor="#3A7A22" android:pathData="M6,3h1v2h-1z M9,3h1v2h-1z M7,4h2v2h-2z" />
+    <path android:fillColor="#8B5A12" android:pathData="M5,6h6v1h-6z M4,7h8v4h-8z M5,11h6v1h-6z" />
+    <path android:fillColor="#FFD447" android:pathData="M5,7h6v4h-6z M6,6h4v1h-4z M6,11h4v1h-4z" />
+    <path android:fillColor="#FFF5B8" android:pathData="M6,7h2v2h-2z" />
+</vector>

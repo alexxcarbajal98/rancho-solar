@@ -47,6 +47,7 @@ import com.granjapixel.domain.model.GameState
 import com.granjapixel.domain.model.HarvestedCrop
 import com.granjapixel.domain.model.IncubatorEgg
 import com.granjapixel.domain.model.OfflineProgressSummary
+import com.granjapixel.domain.model.PetMutation
 import com.granjapixel.domain.model.PetType
 import com.granjapixel.domain.model.SprinklerType
 import com.granjapixel.presentation.ui.graphics.PixelCropIcon
@@ -549,9 +550,9 @@ fun PetsModal(
                 }
             }
 
-            // Resultado flotante de la última eclosión (nueva mascota o reembolso del 40%)
+            // Resultado flotante de la última eclosión (nueva mascota + mutación o reembolso del 40%)
             state.lastHatchOutcome?.let { outcome ->
-                Box(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
@@ -561,14 +562,20 @@ fun PetsModal(
                             color = if (outcome.isDuplicate) Color(0xFFC97B18) else Color(0xFF3E8E2E),
                             shape = RoundedCornerShape(8.dp)
                         )
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = outcome.message,
                         color = ParchmentText,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.weight(1f)
                     )
+                    if (!outcome.isDuplicate) {
+                        PetMutationBadge(mutation = outcome.mutation)
+                    }
                 }
             }
 
@@ -805,6 +812,38 @@ private fun IncubatorEggRow(
 }
 
 @Composable
+fun PetMutationBadge(
+    mutation: PetMutation,
+    modifier: Modifier = Modifier
+) {
+    val bgColor = Color(mutation.colorHex)
+    val darkText = mutation == PetMutation.ESPECTRAL ||
+        mutation == PetMutation.AFORTUNADA ||
+        mutation == PetMutation.ALFA ||
+        mutation == PetMutation.CELESTIAL
+    val prefix = when (mutation) {
+        PetMutation.ALFA -> "👑 "
+        PetMutation.CELESTIAL -> "✦ "
+        PetMutation.ESPECTRAL -> "👻 "
+        PetMutation.AFORTUNADA -> "🍀 "
+        PetMutation.FRENETICA -> "⚡ "
+        PetMutation.NORMAL -> ""
+    }
+    Text(
+        text = "$prefix${mutation.displayName}",
+        color = if (darkText) Color(0xFF1F160C) else Color.White,
+        fontSize = 8.5.sp,
+        fontWeight = FontWeight.ExtraBold,
+        maxLines = 1,
+        modifier = modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(bgColor)
+            .border(1.dp, WoodOutline.copy(alpha = 0.65f), RoundedCornerShape(4.dp))
+            .padding(horizontal = 5.dp, vertical = 1.dp)
+    )
+}
+
+@Composable
 private fun PetRosterTab(
     state: GameState,
     onUnlockThirdSlot: () -> Unit,
@@ -852,8 +891,10 @@ private fun PetRosterTab(
         items(PetType.entries, key = { it.name }) { pet ->
             val isOwned = pet in state.ownedPets
             val isEquipped = pet in state.equippedPets
+            val mutation = if (isOwned) state.petMutationOf(pet) else PetMutation.NORMAL
             val rarityColor = Color(pet.rarity.colorHex)
-            val cdSec = ceil((state.petCooldowns[pet] ?: pet.abilityCooldownSeconds).toDouble()).toInt()
+            val effectiveMaxCd = FarmGameEngine.effectiveAbilityCooldown(state, pet)
+            val cdSec = ceil((state.petCooldowns[pet] ?: effectiveMaxCd).coerceAtMost(effectiveMaxCd).toDouble()).toInt()
 
             Row(
                 modifier = Modifier
@@ -880,16 +921,24 @@ private fun PetRosterTab(
                         .size(46.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(ParchmentBg)
-                        .border(1.dp, WoodOutline, RoundedCornerShape(8.dp)),
+                        .border(
+                            width = if (isOwned && mutation != PetMutation.NORMAL) 1.5.dp else 1.dp,
+                            color = if (isOwned && mutation != PetMutation.NORMAL) Color(mutation.colorHex) else WoodOutline,
+                            shape = RoundedCornerShape(8.dp)
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
-                    PixelPetIcon(pet = pet, modifier = Modifier.size(38.dp))
+                    PixelPetIcon(
+                        pet = pet,
+                        mutation = mutation,
+                        modifier = Modifier.size(38.dp)
+                    )
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Text(
                             text = pet.displayName,
@@ -907,6 +956,9 @@ private fun PetRosterTab(
                                 .background(rarityColor)
                                 .padding(horizontal = 5.dp, vertical = 1.dp)
                         )
+                        if (isOwned) {
+                            PetMutationBadge(mutation = mutation)
+                        }
                         if (isEquipped) {
                             Text(
                                 text = "Habilidad: ${FarmGameEngine.formatTimer(cdSec)}",
@@ -927,6 +979,14 @@ private fun PetRosterTab(
                         color = Color(0xFF6B4728),
                         fontSize = 9.5.sp
                     )
+                    if (isOwned && mutation != PetMutation.NORMAL) {
+                        Text(
+                            text = "✨ ${mutation.displayName}: ${mutation.shortEffect}",
+                            color = Color(0xFF4A2B12),
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
                 }
 
                 if (!isOwned) {

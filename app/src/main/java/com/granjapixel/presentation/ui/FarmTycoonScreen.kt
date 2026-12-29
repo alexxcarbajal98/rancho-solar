@@ -28,7 +28,10 @@ import com.granjapixel.presentation.ui.components.ChristmasFairModal
 import com.granjapixel.presentation.ui.components.DailyMissionsModal
 import com.granjapixel.presentation.ui.components.FarmExpansionsModal
 import com.granjapixel.presentation.ui.components.FarmWorldViewport
+import com.granjapixel.presentation.ui.components.FishingMiniGameDialog
 import com.granjapixel.presentation.ui.components.HarvestInventoryModal
+import com.granjapixel.presentation.ui.components.MemoryMiniGameDialog
+import com.granjapixel.presentation.ui.components.MiniGamesHubModal
 import com.granjapixel.presentation.ui.components.OfflineProgressModal
 import com.granjapixel.presentation.ui.components.PetsModal
 import com.granjapixel.presentation.ui.components.RotatingShopModal
@@ -50,6 +53,9 @@ private enum class ActiveModal {
     UPGRADES,
     MISSIONS,
     CHRISTMAS_FAIR,
+    MINIGAMES_HUB,
+    FISHING_MINIGAME,
+    MEMORY_MINIGAME,
     AUDIO_SETTINGS
 }
 
@@ -85,13 +91,17 @@ fun FarmTycoonScreen(viewModel: FarmGameViewModel) {
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // 1. Mundo Top-Down 3/4 con sprites Pixel Art reales (FilterQuality.None)
+        // 1. Mundo Top-Down 3/4 con estaciones tocables (Baúl=Inventario, Puesto=Tienda, Cobertizo=Herramientas, Estanque=Pesca)
         FarmWorldViewport(
             state = state,
             onTileTap = { idx ->
                 seedDrawerOpen = false
                 viewModel.onTileTapped(idx)
             },
+            onOpenInventory = { openModal(ActiveModal.INVENTORY) },
+            onOpenShop = { openModal(ActiveModal.SHOP) },
+            onOpenTools = { openModal(ActiveModal.TOOLS) },
+            onOpenFishing = { openModal(ActiveModal.FISHING_MINIGAME) },
             onCollectGoldenEgg = viewModel::onCollectGoldenEgg,
             onCollectSurpriseGift = viewModel::onCollectSurpriseGift
         )
@@ -116,7 +126,7 @@ fun FarmTycoonScreen(viewModel: FarmGameViewModel) {
                 ParchmentPanel(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 52.dp),
+                        .padding(top = 48.dp),
                     cornerRadius = 8.dp,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                 ) {
@@ -133,7 +143,7 @@ fun FarmTycoonScreen(viewModel: FarmGameViewModel) {
                 WoodPanel(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 58.dp),
+                        .padding(bottom = 54.dp),
                     highlighted = true,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
                 ) {
@@ -165,7 +175,7 @@ fun FarmTycoonScreen(viewModel: FarmGameViewModel) {
                     onOpenShop = { openModal(ActiveModal.SHOP) },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 58.dp)
+                        .padding(bottom = 54.dp)
                 )
             }
 
@@ -180,6 +190,9 @@ fun FarmTycoonScreen(viewModel: FarmGameViewModel) {
                 onOpenTools = { openModal(ActiveModal.TOOLS) },
                 onOpenPets = { openModal(ActiveModal.PETS) },
                 onOpenShop = { openModal(ActiveModal.SHOP) },
+                onOpenChristmasFair = { openModal(ActiveModal.CHRISTMAS_FAIR) },
+                onOpenMiniGames = { openModal(ActiveModal.MINIGAMES_HUB) },
+                onOpenMissions = { openModal(ActiveModal.MISSIONS) },
                 onOpenUpgrades = { openModal(ActiveModal.UPGRADES) },
                 onSelectWaterTool = {
                     seedDrawerOpen = false
@@ -199,7 +212,7 @@ fun FarmTycoonScreen(viewModel: FarmGameViewModel) {
             )
         }
 
-        // 3. Modales rústicos y Feria Navideña
+        // 3. Modales rústicos, Minijuegos y Feria Navideña
         when (activeModal) {
             ActiveModal.NONE -> Unit
             ActiveModal.SHOP -> RotatingShopModal(
@@ -256,10 +269,39 @@ fun FarmTycoonScreen(viewModel: FarmGameViewModel) {
                 onHatchEgg = viewModel::onHatchEgg,
                 onToggleEquipPet = viewModel::onToggleEquipPet,
                 onClearHatchOutcome = viewModel::onClearHatchOutcome,
+                onOpenMemoryMiniGame = { openModal(ActiveModal.MEMORY_MINIGAME) },
                 onUiClick = viewModel::onPlayUiClick,
                 onDismiss = {
                     viewModel.onClearMinigameOutcome()
                     viewModel.onClearHatchOutcome()
+                    closeModal()
+                }
+            )
+            ActiveModal.MINIGAMES_HUB -> MiniGamesHubModal(
+                state = state,
+                onOpenFishing = { openModal(ActiveModal.FISHING_MINIGAME) },
+                onOpenMemory = { openModal(ActiveModal.MEMORY_MINIGAME) },
+                onDismiss = ::closeModal
+            )
+            ActiveModal.FISHING_MINIGAME -> FishingMiniGameDialog(
+                state = state,
+                onConsumeCast = viewModel::onConsumeFishingCast,
+                onFinishFishing = viewModel::onFinishFishingMiniGame,
+                onClearOutcome = viewModel::onClearFishingOutcome,
+                onDismiss = {
+                    viewModel.onClearFishingOutcome()
+                    closeModal()
+                }
+            )
+            ActiveModal.MEMORY_MINIGAME -> MemoryMiniGameDialog(
+                state = state,
+                onConsumePlay = viewModel::onConsumeMemoryPlay,
+                onPlayCardFlipSfx = viewModel::onPlayUiClick,
+                onPlayMatchSfx = viewModel::onPlayHarvestMatchSfx,
+                onFinishMemory = viewModel::onFinishMemoryMiniGame,
+                onClearOutcome = viewModel::onClearMemoryOutcome,
+                onDismiss = {
+                    viewModel.onClearMemoryOutcome()
                     closeModal()
                 }
             )

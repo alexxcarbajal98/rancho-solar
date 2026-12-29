@@ -13,6 +13,7 @@ import com.granjapixel.domain.engine.FarmGameEngine
 import com.granjapixel.domain.model.ActiveTool
 import com.granjapixel.domain.model.ChristmasMinigameType
 import com.granjapixel.domain.model.EggType
+import com.granjapixel.domain.model.FishingTargetType
 import com.granjapixel.domain.model.GameState
 import com.granjapixel.domain.model.PetType
 import com.granjapixel.domain.model.SprinklerType
@@ -316,6 +317,69 @@ class FarmGameViewModel(application: Application) : AndroidViewModel(application
 
     fun onClearMinigameOutcome() {
         _state.update { FarmGameEngine.clearMinigameOutcome(it) }
+    }
+
+    fun onPlayHarvestMatchSfx() = audioManager.playSfx(SfxType.HARVEST)
+
+    fun onConsumeFishingCast() = mutateAndSave(
+        transform = { s, _ -> FarmGameEngine.consumeFishingCast(s) },
+        onAfter = { _, _ -> audioManager.playSfx(SfxType.UI_CLICK) }
+    )
+
+    fun onFinishFishingMiniGame(
+        targetType: FishingTargetType,
+        caught: Boolean
+    ) = mutateAndSave(
+        transform = { s, _ -> FarmGameEngine.finishFishingMiniGame(s, targetType, caught) },
+        onAfter = { _, after ->
+            val outcome = after.lastFishingOutcome ?: return@mutateAndSave
+            if (outcome.caught) {
+                if (outcome.targetType == FishingTargetType.COMMON) {
+                    audioManager.playSfx(SfxType.COINS)
+                } else {
+                    audioManager.playSfx(SfxType.GIFT_OPEN)
+                    audioManager.playSfx(SfxType.COINS)
+                }
+                if (outcome.solesGained > 0) {
+                    audioManager.playSfx(SfxType.SOL)
+                }
+            } else {
+                audioManager.playSfx(SfxType.UI_CLICK)
+            }
+        }
+    )
+
+    fun onClearFishingOutcome() {
+        _state.update { FarmGameEngine.clearFishingOutcome(it) }
+    }
+
+    fun onConsumeMemoryPlay() = mutateAndSave(
+        transform = { s, _ -> FarmGameEngine.consumeMemoryPlay(s) },
+        onAfter = { _, _ -> audioManager.playSfx(SfxType.UI_CLICK) }
+    )
+
+    fun onFinishMemoryMiniGame(
+        won: Boolean,
+        moves: Int,
+        remainingSeconds: Int
+    ) = mutateAndSave(
+        transform = { s, _ -> FarmGameEngine.finishMemoryMiniGame(s, won, moves, remainingSeconds) },
+        onAfter = { _, after ->
+            val outcome = after.lastMemoryOutcome ?: return@mutateAndSave
+            if (outcome.won) {
+                audioManager.playSfx(SfxType.GIFT_OPEN)
+                audioManager.playSfx(SfxType.COINS)
+                if (outcome.solesGained > 0) {
+                    audioManager.playSfx(SfxType.SOL)
+                }
+            } else {
+                audioManager.playSfx(SfxType.COINS)
+            }
+        }
+    )
+
+    fun onClearMemoryOutcome() {
+        _state.update { FarmGameEngine.clearMemoryOutcome(it) }
     }
 
     fun onClearHatchOutcome() {

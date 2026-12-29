@@ -60,6 +60,7 @@ import com.granjapixel.domain.engine.FarmGameEngine
 import com.granjapixel.domain.model.ChristmasMinigameType
 import com.granjapixel.domain.model.EggType
 import com.granjapixel.domain.model.GameState
+import com.granjapixel.domain.model.PetMutation
 import com.granjapixel.domain.model.PetType
 import com.granjapixel.presentation.ui.graphics.PixelCropIcon
 import com.granjapixel.presentation.ui.graphics.PixelEggIcon
@@ -107,6 +108,7 @@ fun ChristmasFairModal(
     onHatchEgg: (Long) -> Unit,
     onToggleEquipPet: (PetType) -> Unit,
     onClearHatchOutcome: () -> Unit,
+    onOpenMemoryMiniGame: () -> Unit = {},
     onUiClick: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
@@ -226,6 +228,22 @@ fun ChristmasFairModal(
                                     text = "${state.christmasTickets}",
                                     color = Color.White,
                                     fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(XmasPine)
+                                    .border(1.5.dp, XmasGold, RoundedCornerShape(8.dp))
+                                    .clickable { onOpenMemoryMiniGame() }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "🃏 Memorama (${state.memoryPlaysRemaining}/${FarmGameEngine.MEMORY_MAX_PLAYS})",
+                                    color = XmasGold,
+                                    fontSize = 9.5.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                             }
@@ -542,6 +560,12 @@ private fun FestivePetTab(
                         fontWeight = FontWeight.ExtraBold,
                         modifier = Modifier.weight(1f)
                     )
+                    if (!outcome.isDuplicate) {
+                        PetMutationBadge(
+                            mutation = outcome.mutation,
+                            modifier = Modifier.padding(horizontal = 6.dp)
+                        )
+                    }
                     Text(
                         text = "OK",
                         color = XmasInk,
@@ -676,6 +700,7 @@ private fun FestivePetTab(
 
         // Ficha del Reno Festivo (Épico) + contador anti-inflación de Soles diarios (máx. 5/día)
         item {
+            val reindeerMutation = if (ownsReindeer) state.petMutationOf(reindeer) else PetMutation.NORMAL
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -694,7 +719,11 @@ private fun FestivePetTab(
                         .border(2.dp, XmasGold, RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    PixelPetIcon(pet = reindeer, modifier = Modifier.size(46.dp))
+                    PixelPetIcon(
+                        pet = reindeer,
+                        mutation = reindeerMutation,
+                        modifier = Modifier.size(46.dp)
+                    )
                 }
 
                 Column(
@@ -721,6 +750,9 @@ private fun FestivePetTab(
                                 .background(Color(reindeer.rarity.colorHex))
                                 .padding(horizontal = 5.dp, vertical = 1.dp)
                         )
+                        if (ownsReindeer) {
+                            PetMutationBadge(mutation = reindeerMutation)
+                        }
                     }
                     Text(
                         text = "Pasiva: ${reindeer.passiveDescription}",
@@ -733,6 +765,14 @@ private fun FestivePetTab(
                         color = XmasInk,
                         fontSize = 9.5.sp
                     )
+                    if (ownsReindeer && reindeerMutation != PetMutation.NORMAL) {
+                        Text(
+                            text = "✨ ${reindeerMutation.displayName}: ${reindeerMutation.shortEffect}",
+                            color = XmasRedDark,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
                     Text(
                         text = "Tope seguro de Soles hoy: ${state.reindeerSolesEarnedToday}/${FarmGameEngine.REINDEER_DAILY_SOLES_CAP} ☀ (reinicio en ${FarmGameEngine.formatLongTimer(state.reindeerDailyCapResetSecondsInt)})",
                         color = XmasRed,

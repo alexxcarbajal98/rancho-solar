@@ -39,9 +39,24 @@ import kotlin.math.roundToInt
 object PixelSpriteLoader {
 
     const val TILE_GRASS = "tile_grass"
+    const val TILE_FARM_DIRT = "tile_farm_dirt"
     const val TILE_SOIL_DRY = "tile_soil_dry"
     const val TILE_SOIL_WET = "tile_soil_wet"
     const val TILE_SOIL_SNOW = "tile_soil_snow"
+    const val TILE_DIRT_PATH = "tile_dirt_path"
+    const val TILE_WATER = "tile_water"
+
+    const val ENV_HOUSE = "env_house"
+    const val ENV_TREE = "env_tree"
+    const val ENV_BLOSSOM_TREE = "env_blossom_tree"
+    const val ENV_FENCE = "env_fence"
+    const val ENV_FENCE_V = "env_fence_v"
+    const val ENV_WELL = "env_well"
+    const val ENV_BEEHIVE = "env_beehive"
+    const val ENV_SHIPPING_BIN = "env_shipping_bin"
+    const val ENV_SHOP_STALL = "env_shop_stall"
+    const val ENV_TOOL_SHED = "env_tool_shed"
+    const val ENV_FARMER = "env_farmer"
 
     const val OBJ_SPRINKLER = "obj_sprinkler"
     const val OBJ_INCUBATOR = "obj_incubator"
@@ -187,6 +202,19 @@ object PixelSpriteLoader {
     }
 
     /**
+     * Tinte por código según mutación de mascota (sin sprites extra):
+     * - FRENETICA: tinte cálido sutil #FF7043 al 15% (0x26).
+     * - ESPECTRAL: tinte azul pálido #80DEEA.
+     */
+    fun petMutationColorFilter(pet: PetType, mutation: com.granjapixel.domain.model.PetMutation): ColorFilter? = when (mutation) {
+        com.granjapixel.domain.model.PetMutation.FRENETICA ->
+            ColorFilter.tint(Color(0x26FF7043), BlendMode.SrcAtop)
+        com.granjapixel.domain.model.PetMutation.ESPECTRAL ->
+            ColorFilter.tint(Color(0x6680DEEA), BlendMode.SrcAtop)
+        else -> petColorFilter(pet)
+    }
+
+    /**
      * Dibuja un [ImageBitmap] preservando relación de aspecto y aplicando [FilterQuality.None].
      */
     fun DrawScope.drawCrispSprite(
@@ -195,7 +223,8 @@ object PixelSpriteLoader {
         maxSide: Float,
         colorFilter: ColorFilter? = null,
         flipX: Boolean = false,
-        fillExactSquare: Boolean = false
+        fillExactSquare: Boolean = false,
+        alpha: Float = 1f
     ) {
         val bw = bitmap.width.toFloat().coerceAtLeast(1f)
         val bh = bitmap.height.toFloat().coerceAtLeast(1f)
@@ -215,6 +244,7 @@ object PixelSpriteLoader {
                     image = bitmap,
                     dstOffset = IntOffset(left, top),
                     dstSize = size,
+                    alpha = alpha,
                     colorFilter = colorFilter,
                     filterQuality = FilterQuality.None
                 )
@@ -224,6 +254,7 @@ object PixelSpriteLoader {
                 image = bitmap,
                 dstOffset = IntOffset(left, top),
                 dstSize = size,
+                alpha = alpha,
                 colorFilter = colorFilter,
                 filterQuality = FilterQuality.None
             )

@@ -273,14 +273,93 @@ data class IncubatorEgg(
 }
 
 /**
- * Resultado de eclosionar un huevo (nueva mascota o reembolso del 40% por repetida).
+ * Mutaciones especiales que puede obtener una mascota al eclosionar un huevo.
+ * Reglas de balanceo:
+ * - Probabilidades exactas: NORMAL 85%, FRENETICA 5%, ESPECTRAL 4%, AFORTUNADA 3%, ALFA 2%, CELESTIAL 1%.
+ * - Efectos globales (ESPECTRAL, ALFA, CELESTIAL) NO son acumulables entre múltiples mascotas equipadas.
+ * - Todos los bonos son ADITIVOS sobre la base y NUNCA duplican ni alteran recompensas en Soles.
+ */
+enum class PetMutation(
+    val displayName: String,
+    val probability: Double,
+    val colorHex: Long,
+    val shortEffect: String,
+    val isGlobalEffect: Boolean
+) {
+    NORMAL(
+        displayName = "Normal",
+        probability = 0.85,
+        colorHex = 0xFF8D7B68,
+        shortEffect = "Sin efecto extra",
+        isGlobalEffect = false
+    ),
+    FRENETICA(
+        displayName = "Frenética",
+        probability = 0.05,
+        colorHex = 0xFFFF7043,
+        shortEffect = "-12% cooldown habilidad activa",
+        isGlobalEffect = false
+    ),
+    ESPECTRAL(
+        displayName = "Espectral",
+        probability = 0.04,
+        colorHex = 0xFF80DEEA,
+        shortEffect = "+10% eficiencia progreso offline",
+        isGlobalEffect = true
+    ),
+    AFORTUNADA(
+        displayName = "Afortunada",
+        probability = 0.03,
+        colorHex = 0xFF00E676,
+        shortEffect = "10% prob. ×2 recompensa activa (sin Soles)",
+        isGlobalEffect = false
+    ),
+    ALFA(
+        displayName = "Alfa",
+        probability = 0.02,
+        colorHex = 0xFFFFD54F,
+        shortEffect = "+5% aditivo pasiva de otras mascotas",
+        isGlobalEffect = true
+    ),
+    CELESTIAL(
+        displayName = "Celestial",
+        probability = 0.01,
+        colorHex = 0xFFFFF59D,
+        shortEffect = "-10% tiempo en incubadora",
+        isGlobalEffect = true
+    );
+
+    companion object {
+        fun roll(random: kotlin.random.Random = kotlin.random.Random.Default): PetMutation {
+            val rollPct = random.nextDouble() * 100.0
+            var cumulativePct = 0
+            for (mutation in entries) {
+                cumulativePct += kotlin.math.round(mutation.probability * 100.0).toInt()
+                if (rollPct < cumulativePct.toDouble()) return mutation
+            }
+            return NORMAL
+        }
+    }
+}
+
+/**
+ * Modelo de mascota poseída con su mutación persistente (por defecto [PetMutation.NORMAL]).
+ */
+data class OwnedPet(
+    val type: PetType,
+    val mutation: PetMutation = PetMutation.NORMAL
+)
+
+/**
+ * Resultado de eclosionar un huevo (nueva mascota con posible mutación o reembolso del 40% por repetida).
  */
 data class HatchOutcome(
     val eggType: EggType,
     val petType: PetType,
     val isDuplicate: Boolean,
     val refundedSoles: Int,
-    val message: String
+    val message: String,
+    val mutation: PetMutation = PetMutation.NORMAL
 )
 
 /**
@@ -591,6 +670,63 @@ data class ChristmasMinigameOutcome(
 )
 
 /**
+ * Variantes de presa en el minijuego de Pesca en el Estanque.
+ * - COMMON (65%): Monedas escaladas al nivel.
+ * - GOLDEN (27%): Monedas + Boleto de Feria o semilla rara.
+ * - CHEST  (8%):  Monedas + 1 Sol (probabilidad baja para proteger la economía).
+ */
+enum class FishingTargetType(
+    val displayName: String,
+    val probability: Double,
+    val speedFactor: Float,
+    val accentColorHex: Long
+) {
+    COMMON("Pez Común", 0.65, 0.24f, 0xFF4FC3F7),
+    GOLDEN("Pez Dorado", 0.27, 0.36f, 0xFFFFD54F),
+    CHEST("Cofre del Estanque", 0.08, 0.46f, 0xFFFF8F00);
+
+    companion object {
+        fun roll(random: kotlin.random.Random = kotlin.random.Random.Default): FishingTargetType {
+            val rollPct = random.nextDouble() * 100.0
+            var acc = 0
+            for (target in entries) {
+                acc += kotlin.math.round(target.probability * 100.0).toInt()
+                if (rollPct < acc.toDouble()) return target
+            }
+            return COMMON
+        }
+    }
+}
+
+/**
+ * Resultado de un lanzamiento en Pesca en el Estanque.
+ */
+data class FishingOutcome(
+    val targetType: FishingTargetType,
+    val caught: Boolean,
+    val coinsGained: Long = 0L,
+    val solesGained: Int = 0,
+    val ticketsGained: Int = 0,
+    val bonusSeedId: String? = null,
+    val message: String
+)
+
+/**
+ * Resultado de una partida de Memorama de Semillas.
+ */
+data class MemoryOutcome(
+    val won: Boolean,
+    val moves: Int,
+    val remainingSeconds: Int,
+    val perfectBonus: Boolean = false,
+    val coinsGained: Long = 0L,
+    val solesGained: Int = 0,
+    val ticketsGained: Int = 0,
+    val bonusSeedId: String? = null,
+    val message: String
+)
+
+/**
  * Estado completo del juego en Rancho Solar (Fases 1–3 + Feria Navideña).
  */
 data class GameState(
@@ -623,6 +759,7 @@ data class GameState(
     val petEquipSlotsUnlocked: Int = PetType.INITIAL_EQUIP_SLOTS,
     val ownedPets: Set<PetType> = emptySet(),
     val equippedPets: List<PetType> = emptyList(),
+    val petMutations: Map<PetType, PetMutation> = emptyMap(),
     val petCooldowns: Map<PetType, Float> = emptyMap(),
     val goldenEggPickups: List<GoldenEggPickup> = emptyList(),
     // Regalo Sorpresa del Reno Festivo (máx. 1 activo, 45s) y tope diario de 5 Soles/día (SafeTimeManager)
@@ -637,6 +774,15 @@ data class GameState(
     val christmasTickets: Int = 3,
     val christmasTicketsResetRemainingSeconds: Float = 86_400f,
     val lastMinigameOutcome: ChristmasMinigameOutcome? = null,
+    // Minijuegos del Rancho (límites anti-trampas vía SafeTimeManager)
+    // Pesca en el Estanque: 5 lanzamientos cada 30 min (1800s)
+    val fishingCastsRemaining: Int = 5,
+    val fishingResetRemainingSeconds: Float = 1_800f,
+    val lastFishingOutcome: FishingOutcome? = null,
+    // Memorama de Semillas: 3 partidas cada 60 min (3600s)
+    val memoryPlaysRemaining: Int = 3,
+    val memoryResetRemainingSeconds: Float = 3_600f,
+    val lastMemoryOutcome: MemoryOutcome? = null,
     val heaviestCropKg: Double = 0.0,
     val totalHarvests: Int = 0,
     val nextEntityId: Long = 1L,
@@ -654,6 +800,15 @@ data class GameState(
     val christmasTicketsResetSecondsInt: Int
         get() = kotlin.math.ceil(christmasTicketsResetRemainingSeconds.toDouble()).toInt().coerceAtLeast(0)
 
+    val fishingResetSecondsInt: Int
+        get() = kotlin.math.ceil(fishingResetRemainingSeconds.toDouble()).toInt().coerceAtLeast(0)
+
+    val memoryResetSecondsInt: Int
+        get() = kotlin.math.ceil(memoryResetRemainingSeconds.toDouble()).toInt().coerceAtLeast(0)
+
+    val totalMiniGameChargesAvailable: Int
+        get() = fishingCastsRemaining + memoryPlaysRemaining
+
     val reindeerDailyCapResetSecondsInt: Int
         get() = kotlin.math.ceil(reindeerDailyCapResetRemainingSeconds.toDouble()).toInt().coerceAtLeast(0)
 
@@ -663,8 +818,26 @@ data class GameState(
     val xpProgress: Float
         get() = (xp.toFloat() / xpForNextLevel.toFloat()).coerceIn(0f, 1f)
 
+    fun petMutationOf(pet: PetType): PetMutation = petMutations[pet] ?: PetMutation.NORMAL
+
+    val ownedPetModels: List<OwnedPet>
+        get() = ownedPets.map { OwnedPet(type = it, mutation = petMutationOf(it)) }
+
+    /**
+     * Comprueba si al menos una mascota equipada tiene [mutation].
+     * Garantiza que efectos globales (ESPECTRAL, ALFA, CELESTIAL) se apliquen máximo UNA vez.
+     */
+    fun hasEquippedMutation(mutation: PetMutation): Boolean =
+        equippedPets.any { petMutationOf(it) == mutation }
+
+    /**
+     * Bono aditivo +5% de ALFA aplicado a la pasiva base de las OTRAS mascotas equipadas (NO acumulable).
+     */
+    fun alphaBonusFor(targetPet: PetType): Double =
+        if (equippedPets.any { it != targetPet && petMutationOf(it) == PetMutation.ALFA }) 0.05 else 0.0
+
     val sellBonusMultiplier: Double
-        get() = if (hasHenEquipped) 1.10 else 1.0
+        get() = if (hasHenEquipped) 1.0 + 0.10 + alphaBonusFor(PetType.LAYING_HEN) else 1.0
 
     val totalHarvestInventoryValue: Long
         get() = harvestedInventory.sumOf {

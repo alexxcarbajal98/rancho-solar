@@ -10,6 +10,8 @@ import com.granjapixel.domain.model.CropRarity
 import com.granjapixel.domain.model.DailyMission
 import com.granjapixel.domain.model.EggType
 import com.granjapixel.domain.model.FarmExpansionTier
+import com.granjapixel.domain.model.FishingOutcome
+import com.granjapixel.domain.model.FishingTargetType
 import com.granjapixel.domain.model.FloatingPopup
 import com.granjapixel.domain.model.GameState
 import com.granjapixel.domain.model.GoldenEggPickup
@@ -17,9 +19,11 @@ import com.granjapixel.domain.model.HarvestType
 import com.granjapixel.domain.model.HarvestedCrop
 import com.granjapixel.domain.model.HatchOutcome
 import com.granjapixel.domain.model.IncubatorEgg
+import com.granjapixel.domain.model.MemoryOutcome
 import com.granjapixel.domain.model.MissionDifficulty
 import com.granjapixel.domain.model.MissionType
 import com.granjapixel.domain.model.OfflineProgressSummary
+import com.granjapixel.domain.model.PetMutation
 import com.granjapixel.domain.model.PetRarity
 import com.granjapixel.domain.model.PetType
 import com.granjapixel.domain.model.ShopSlotState
@@ -35,13 +39,15 @@ import kotlin.math.roundToInt
 import kotlin.random.Random
 
 /**
- * Motor lógico puro y determinista de Rancho Solar (Fases 1–3 + Feria Navideña).
+ * Motor lógico puro y determinista de Rancho Solar (Fases 1–4 + Feria Navideña + Mutaciones de Mascotas).
  * Incluye:
  * - Clima dinámico ágil (Soleado 3–4 min <-> Evento Especial 1.5–2 min) con anti-repetición.
  * - Balance de mutaciones: máx. 3 por cultivo y valor por suma de multiplicadores.
  * - Aspersores consumibles 3x3 con regla anti-abuso (solo aplica el de mayor nivel).
  * - Tienda de Huevos con Soles, Incubadora offline (1->2 ranuras) y reembolso 40% por repetidas.
  * - Catálogo de 7 Mascotas (6 base + Reno Festivo Épico con tope 5 Soles/día vía SafeTimeManager).
+ * - Sistema de Mutaciones de Mascotas (Normal, Frenética, Espectral, Afortunada, Alfa, Celestial)
+ *   con bonos aditivos, efectos globales no acumulables y protección estricta de Soles.
  * - Feria Navideña con 3 pestañas: Minijuegos (3 boletos/24h), Tienda Navideña (Coins) y Huevo Navideño.
  */
 object FarmGameEngine {
@@ -81,6 +87,58 @@ object FarmGameEngine {
     const val REINDEER_GIFT_SOL_CHANCE = 0.04 // 4% Sol, 96% Coins
     const val REINDEER_DAILY_SOLES_CAP = 5
     const val REINDEER_DAILY_CAP_RESET_SECONDS = 86_400f // 24h vía SafeTimeManager
+
+    // Constantes de Mutaciones de Mascotas (aditivas, globales no acumulables, protección estricta de Soles)
+    const val FRENETICA_COOLDOWN_REDUCTION = 0.12f // -12% cooldown habilidad activa de ESA mascota
+    const val ESPECTRAL_OFFLINE_BONUS = 0.10f      // +10% eficiencia offline (global, aplica 1 sola vez)
+    const val AFORTUNADA_DOUBLE_CHANCE = 0.10      // 10% prob. de duplicar recompensa activa (NUNCA Soles)
+    const val ALFA_PASSIVE_BONUS = 0.05            // +5% aditivo a pasiva base de OTRAS mascotas (aplica 1 sola vez)
+    const val CELESTIAL_HATCH_REDUCTION = 0.10f    // -10% tiempo en incubadora (global, aplica 1 sola vez)
+
+    // Minijuegos del Rancho (Pesca en el Estanque y Memorama de Semillas, controlados por SafeTimeManager)
+    const val FISHING_MAX_CASTS = 5
+    const val FISHING_RESET_SECONDS = 1_800f // 30 minutos
+    const val MEMORY_MAX_PLAYS = 3
+    const val MEMORY_RESET_SECONDS = 3_600f // 60 minutos
+    const val MEMORY_DURATION_SECONDS = 35
+    const val MEMORY_PERFECT_BONUS_THRESHOLD_SECONDS = 15
+
+    /**
+     * Cooldown efectivo de la habilidad activa de [pet].
+     * - FRENETICA reduce 12% el cooldown de ESA mascota.
+     * - Protección de Soles: el Reno Festivo (cuyo regalo puede otorgar Soles) NO acelera su cooldown.
+     */
+    fun effectiveAbilityCooldown(
+        state: GameState,
+        pet: PetType,
+        mutationOverride: PetMutation? = null
+    ): Float {
+        if (pet == PetType.FESTIVE_REINDEER) return pet.abilityCooldownSeconds
+        val mutation = mutationOverride ?: state.petMutationOf(pet)
+        return if (mutation == PetMutation.FRENETICA) {
+            pet.abilityCooldownSeconds * (1f - FRENETICA_COOLDOWN_REDUCTION)
+        } else {
+            pet.abilityCooldownSeconds
+        }
+    }
+
+    /**
+     * Eficiencia de progreso offline (ESPECTRAL suma +10% aditivo una sola vez, no acumulable).
+     */
+    fun effectiveOfflineEfficiency(state: GameState): Float =
+        1f + if (state.hasEquippedMutation(PetMutation.ESPECTRAL)) ESPECTRAL_OFFLINE_BONUS else 0f
+
+    /**
+     * Duración de incubación efectiva (CELESTIAL reduce 10% una sola vez, no acumulable).
+     */
+    fun effectiveEggHatchDurationSeconds(state: GameState, eggType: EggType): Float {
+        val factor = if (state.hasEquippedMutation(PetMutation.CELESTIAL)) {
+            1f - CELESTIAL_HATCH_REDUCTION
+        } else {
+            1f
+        }
+        return eggType.hatchDurationSeconds.toFloat() * factor
+    }
 
     fun createNewGame(
         nowEpochMs: Long = System.currentTimeMillis(),
@@ -165,10 +223,12 @@ object FarmGameEngine {
         state: GameState,
         deltaSeconds: Float,
         nowEpochMs: Long = System.currentTimeMillis(),
-        random: Random = Random.Default
+        random: Random = Random.Default,
+        dailyTimerDeltaSeconds: Float? = null
     ): GameState {
         if (deltaSeconds <= 0f) return state
         val safeDelta = deltaSeconds.coerceAtMost(MAX_OFFLINE_SECONDS)
+        val safeDailyDelta = (dailyTimerDeltaSeconds ?: safeDelta).coerceIn(0f, MAX_OFFLINE_SECONDS)
 
         // 1. Ciclo climático con anti-repetición
         val weatherBefore = state.weather.type
@@ -183,8 +243,14 @@ object FarmGameEngine {
             null
         }
 
-        // 2. Crecimiento de cultivos + duración de aspersores
-        val dogSpeedFactor = if (state.hasDogEquipped) 1f + DOG_SPEED_BONUS else 1f
+        // 2. Crecimiento de cultivos + duración de aspersores (ALFA suma +5% aditivo a pasivas de OTRAS mascotas)
+        val dogAlpha = state.alphaBonusFor(PetType.FARM_DOG).toFloat()
+        val beeAlpha = state.alphaBonusFor(PetType.QUEEN_BEE).toFloat()
+        val pigAlpha = state.alphaBonusFor(PetType.FORAGER_PIG)
+        val catAlpha = state.alphaBonusFor(PetType.LUCKY_CAT)
+        val reindeerAlpha = state.alphaBonusFor(PetType.FESTIVE_REINDEER)
+
+        val dogSpeedFactor = if (state.hasDogEquipped) 1f + DOG_SPEED_BONUS + dogAlpha else 1f
         val weatherSpeedFactor = state.weather.type.growthMultiplier
         val sourceTiles = state.tiles
 
@@ -203,7 +269,7 @@ object FarmGameEngine {
                     val bestSprinkler = bestSprinklerForTile(tile, sourceTiles)
                     val sprinklerFactor = 1f + (bestSprinkler?.speedBonus ?: 0f)
                     val beeFactor = if (state.hasBeeEquipped && def?.harvestType == HarvestType.MULTI_HARVEST) {
-                        1f + BEE_MULTI_HARVEST_SPEED_BONUS
+                        1f + BEE_MULTI_HARVEST_SPEED_BONUS + beeAlpha
                     } else {
                         1f
                     }
@@ -216,7 +282,7 @@ object FarmGameEngine {
                         1f
                     }
                     val reindeerSpeedFactor = if (state.hasReindeerEquipped && def?.isChristmasCrop == true) {
-                        1f + REINDEER_CHRISTMAS_SPEED_BONUS
+                        1f + REINDEER_CHRISTMAS_SPEED_BONUS + reindeerAlpha.toFloat()
                     } else {
                         1f
                     }
@@ -231,6 +297,9 @@ object FarmGameEngine {
                                 hasPig = state.hasPigEquipped,
                                 hasCat = state.hasCatEquipped,
                                 hasReindeer = state.hasReindeerEquipped,
+                                pigAlphaBonus = pigAlpha,
+                                catAlphaBonus = catAlpha,
+                                reindeerAlphaBonus = reindeerAlpha,
                                 random = random
                             )
                         } else {
@@ -252,6 +321,9 @@ object FarmGameEngine {
                                 hasPig = state.hasPigEquipped,
                                 hasCat = state.hasCatEquipped,
                                 hasReindeer = state.hasReindeerEquipped,
+                                pigAlphaBonus = pigAlpha,
+                                catAlphaBonus = catAlpha,
+                                reindeerAlphaBonus = reindeerAlpha,
                                 random = random
                             )
                         } else {
@@ -276,6 +348,7 @@ object FarmGameEngine {
                         tiles = nextTiles,
                         weather = nextWeather.type,
                         hasCat = state.hasCatEquipped,
+                        catAlphaBonus = catAlpha,
                         random = random
                     )
                 }
@@ -298,23 +371,30 @@ object FarmGameEngine {
         var petBanner: String? = null
 
         for (pet in state.equippedPets) {
-            val remaining = (nextCooldowns[pet] ?: pet.abilityCooldownSeconds) - safeDelta
+            val maxCooldown = effectiveAbilityCooldown(state, pet)
+            val currentRem = (nextCooldowns[pet] ?: maxCooldown).coerceAtMost(maxCooldown)
+            val remaining = currentRem - safeDelta
             if (remaining <= 0f) {
-                nextCooldowns[pet] = pet.abilityCooldownSeconds
+                nextCooldowns[pet] = maxCooldown
+                val isLucky = state.petMutationOf(pet) == PetMutation.AFORTUNADA
+                val luckyDouble = isLucky && pet != PetType.FESTIVE_REINDEER &&
+                    random.nextDouble() < AFORTUNADA_DOUBLE_CHANCE
                 when (pet) {
                     PetType.FARM_DOG -> {
                         val growing = nextTiles.filter { it.seedId != null && !it.isMature }.map { it.index }
                         if (growing.isNotEmpty()) {
                             val idx = growing[random.nextInt(growing.size)]
                             val targetTile = nextTiles[idx]
-                            val boosted = (targetTile.elapsedSeconds + DOG_ABILITY_BOOST_SECONDS)
+                            val boostSec = DOG_ABILITY_BOOST_SECONDS * if (luckyDouble) 2f else 1f
+                            val boosted = (targetTile.elapsedSeconds + boostSec)
                                 .coerceAtMost(targetTile.targetSeconds())
                             val bestSp = bestSprinklerForTile(targetTile, nextTiles)
                             val updatedTile = targetTile.copy(elapsedSeconds = boosted).let { t ->
                                 if (t.isMature && t.seedId != null) {
                                     rollMaturityTraits(
                                         t, t.seedId, finalWeather.type, bestSp,
-                                        state.hasPigEquipped, state.hasCatEquipped, state.hasReindeerEquipped, random
+                                        state.hasPigEquipped, state.hasCatEquipped, state.hasReindeerEquipped,
+                                        pigAlpha, catAlpha, reindeerAlpha, random
                                     )
                                 } else t
                             }
@@ -322,8 +402,9 @@ object FarmGameEngine {
                             activePopups = (activePopups + FloatingPopup(
                                 id = nextEntityId++,
                                 tileIndex = idx,
-                                coinsText = "🐶 Perrito +10s",
-                                detailText = "¡Crecimiento adelantado!",
+                                coinsText = "🐶 Perrito +${boostSec.roundToInt()}s",
+                                detailText = if (luckyDouble) "🍀 ¡Afortunada ×2!" else "¡Crecimiento adelantado!",
+                                isMutated = luckyDouble,
                                 createdAtMs = nowEpochMs
                             )).takeLast(8)
                         }
@@ -333,7 +414,8 @@ object FarmGameEngine {
                         if (nextPickups.size < MAX_GOLDEN_EGG_PICKUPS) {
                             val usedSlots = nextPickups.map { it.slotIndex }.toSet()
                             val freeSlot = (0 until MAX_GOLDEN_EGG_PICKUPS).firstOrNull { it !in usedSlots } ?: 0
-                            val reward = 45 + state.level * 20
+                            val baseReward = 45 + state.level * 20
+                            val reward = if (luckyDouble) baseReward * 2 else baseReward
                             nextPickups.add(
                                 GoldenEggPickup(
                                     id = nextEntityId++,
@@ -341,7 +423,11 @@ object FarmGameEngine {
                                     slotIndex = freeSlot
                                 )
                             )
-                            petBanner = "🐔 ¡Tu Gallina puso un Huevo Dorado tocable (+$reward Coins)!"
+                            petBanner = if (luckyDouble) {
+                                "🍀🐔 ¡Gallina Afortunada ×2 puso un Huevo Dorado (+$reward Coins)!"
+                            } else {
+                                "🐔 ¡Tu Gallina puso un Huevo Dorado tocable (+$reward Coins)!"
+                            }
                         }
                     }
 
@@ -351,23 +437,32 @@ object FarmGameEngine {
                         val chosenPool = if (random.nextDouble() < 0.65 || rarePool.isEmpty()) commonPool else rarePool
                         if (chosenPool.isNotEmpty()) {
                             val picked = chosenPool[random.nextInt(chosenPool.size)]
-                            nextSeedBag[picked.id] = (nextSeedBag[picked.id] ?: 0) + 1
-                            petBanner = "🐷 ¡Cerdito desenterró 1× semilla de ${picked.name} gratis!"
+                            val qty = if (luckyDouble) 2 else 1
+                            nextSeedBag[picked.id] = (nextSeedBag[picked.id] ?: 0) + qty
+                            petBanner = if (luckyDouble) {
+                                "🍀🐷 ¡Cerdito Afortunado ×2 desenterró ${qty}× semillas de ${picked.name} gratis!"
+                            } else {
+                                "🐷 ¡Cerdito desenterró 1× semilla de ${picked.name} gratis!"
+                            }
                             val anchorIdx = nextTiles.firstOrNull { it.seedId != null }?.index ?: 0
                             activePopups = (activePopups + FloatingPopup(
                                 id = nextEntityId++,
                                 tileIndex = anchorIdx,
-                                coinsText = "🐷 +1 ${picked.name}",
-                                detailText = "¡Semilla gratis!",
+                                coinsText = "🐷 +$qty ${picked.name}",
+                                detailText = if (luckyDouble) "🍀 ¡Afortunada ×2!" else "¡Semilla gratis!",
+                                isMutated = luckyDouble,
                                 createdAtMs = nowEpochMs
                             )).takeLast(8)
                         }
                     }
 
                     PetType.QUEEN_BEE -> {
-                        val targets = nextTiles.filter { it.seedId != null && !it.isPollinated }.map { it.index }
-                        if (targets.isNotEmpty()) {
-                            val idx = targets[random.nextInt(targets.size)]
+                        val targets = nextTiles.filter { it.seedId != null && !it.isPollinated }.map { it.index }.toMutableList()
+                        val picks = if (luckyDouble) 2 else 1
+                        var applied = 0
+                        while (targets.isNotEmpty() && applied < picks) {
+                            val pickPos = random.nextInt(targets.size)
+                            val idx = targets.removeAt(pickPos)
                             nextTiles = nextTiles.toMutableList().also {
                                 it[idx] = it[idx].copy(isPollinated = true)
                             }
@@ -375,10 +470,11 @@ object FarmGameEngine {
                                 id = nextEntityId++,
                                 tileIndex = idx,
                                 coinsText = "🐝 Polinizada ×2",
-                                detailText = "¡Siguiente fruto doble!",
+                                detailText = if (luckyDouble) "🍀 ¡Abeja Afortunada!" else "¡Siguiente fruto doble!",
                                 isMutated = true,
                                 createdAtMs = nowEpochMs
                             )).takeLast(8)
+                            applied++
                         }
                     }
 
@@ -386,9 +482,11 @@ object FarmGameEngine {
                         val candidates = nextTiles.filter {
                             it.seedId != null && CropMutation.GOLDEN !in it.mutations &&
                                 it.mutations.size < CropMutation.MAX_MUTATIONS_PER_CROP
-                        }.map { it.index }
-                        if (candidates.isNotEmpty()) {
-                            val idx = candidates[random.nextInt(candidates.size)]
+                        }.map { it.index }.toMutableList()
+                        val attempts = if (luckyDouble) 2 else 1
+                        var tried = 0
+                        while (candidates.isNotEmpty() && tried < attempts) {
+                            val idx = candidates.removeAt(random.nextInt(candidates.size))
                             val blessed = random.nextDouble() < CAT_GOLDEN_BLESS_CHANCE
                             if (blessed) {
                                 val t = nextTiles[idx]
@@ -400,24 +498,26 @@ object FarmGameEngine {
                                     id = nextEntityId++,
                                     tileIndex = idx,
                                     coinsText = "🐱 ¡DORADO x5!",
-                                    detailText = "Bendición del Gato",
+                                    detailText = if (luckyDouble) "🍀 Gato Afortunado ×2" else "Bendición del Gato",
                                     isMutated = true,
                                     createdAtMs = nowEpochMs
                                 )).takeLast(8)
-                            } else {
+                            } else if (tried == 0) {
                                 activePopups = (activePopups + FloatingPopup(
                                     id = nextEntityId++,
                                     tileIndex = idx,
-                                    coinsText = "🐱 Suerte +15%",
+                                    coinsText = "🐱 Suerte +${((CAT_MUTATION_BONUS + catAlpha) * 100).roundToInt()}%",
                                     detailText = "El Gato bendice la parcela",
                                     createdAtMs = nowEpochMs
                                 )).takeLast(8)
                             }
+                            tried++
                         }
                     }
 
                     PetType.FESTIVE_REINDEER -> {
                         // Máximo 1 Regalo Sorpresa activo a la vez; desaparece tras 45s si no se toca
+                        // Protección de Soles: el ritmo y probabilidad de Soles jamás se ven alterados por mutaciones.
                         if (nextSurpriseGift == null) {
                             nextSurpriseGift = SurpriseGiftPickup(
                                 id = nextEntityId++,
@@ -431,9 +531,11 @@ object FarmGameEngine {
                         val candidates = nextTiles.filter {
                             it.seedId != null && CropMutation.RAINBOW !in it.mutations &&
                                 it.mutations.size < CropMutation.MAX_MUTATIONS_PER_CROP
-                        }.map { it.index }
-                        if (candidates.isNotEmpty()) {
-                            val idx = candidates[random.nextInt(candidates.size)]
+                        }.map { it.index }.toMutableList()
+                        val attempts = if (luckyDouble) 2 else 1
+                        var tried = 0
+                        while (candidates.isNotEmpty() && tried < attempts) {
+                            val idx = candidates.removeAt(random.nextInt(candidates.size))
                             val blessed = random.nextDouble() < FOX_RAINBOW_BLESS_CHANCE
                             if (blessed) {
                                 val t = nextTiles[idx]
@@ -445,11 +547,12 @@ object FarmGameEngine {
                                     id = nextEntityId++,
                                     tileIndex = idx,
                                     coinsText = "🦊 ¡ARCOÍRIS x15!",
-                                    detailText = "Zorro de Cristal",
+                                    detailText = if (luckyDouble) "🍀 Zorro Afortunado ×2" else "Zorro de Cristal",
                                     isMutated = true,
                                     createdAtMs = nowEpochMs
                                 )).takeLast(8)
                             }
+                            tried++
                         }
                     }
                 }
@@ -483,8 +586,8 @@ object FarmGameEngine {
             shopRotated = true
         }
 
-        // 7. Reinicio anti-trampas de Misiones Diarias cada 24 horas (controlado por SafeTimeManager)
-        var remainingDaily = state.dailyMissionsResetRemainingSeconds - safeDelta
+        // 7. Reinicio anti-trampas de Misiones Diarias cada 24h (siempre con tiempo real, sin boost ESPECTRAL)
+        var remainingDaily = state.dailyMissionsResetRemainingSeconds - safeDailyDelta
         var nextMissions = state.dailyMissions
         var nextBonusClaimed = state.dailyBonusChestClaimed
         var dailyReset = false
@@ -498,8 +601,8 @@ object FarmGameEngine {
             nextBonusClaimed = false
         }
 
-        // 8. Reinicio anti-trampas de Boletos Navideños gratis (3 cada 24h por SafeTimeManager)
-        var remainingTicketsReset = state.christmasTicketsResetRemainingSeconds - safeDelta
+        // 8. Reinicio anti-trampas de Boletos Navideños gratis (3 cada 24h con tiempo real)
+        var remainingTicketsReset = state.christmasTicketsResetRemainingSeconds - safeDailyDelta
         var nextChristmasTickets = state.christmasTickets
         var christmasTicketsRefilled = false
         if (remainingTicketsReset <= 0f) {
@@ -510,13 +613,39 @@ object FarmGameEngine {
             christmasTicketsRefilled = true
         }
 
-        // 9. Reinicio anti-trampas del tope diario de Soles del Reno Festivo (5 Soles/24h por SafeTimeManager)
-        var remainingReindeerCap = state.reindeerDailyCapResetRemainingSeconds - safeDelta
+        // 9. Reinicio anti-trampas del tope diario de Soles del Reno Festivo (5 Soles/24h con tiempo real)
+        var remainingReindeerCap = state.reindeerDailyCapResetRemainingSeconds - safeDailyDelta
         var nextReindeerSolesToday = state.reindeerSolesEarnedToday
         if (remainingReindeerCap <= 0f) {
             val cycles = floor((-remainingReindeerCap / REINDEER_DAILY_CAP_RESET_SECONDS).toDouble()).toInt() + 1
             remainingReindeerCap += cycles * REINDEER_DAILY_CAP_RESET_SECONDS
             nextReindeerSolesToday = 0
+        }
+
+        // 10. Recarga anti-trampas de Pesca en el Estanque (5 lanzamientos cada 30 min con tiempo real)
+        var nextFishingCasts = state.fishingCastsRemaining.coerceIn(0, FISHING_MAX_CASTS)
+        var nextFishingReset = state.fishingResetRemainingSeconds
+        if (nextFishingCasts < FISHING_MAX_CASTS) {
+            nextFishingReset -= safeDailyDelta
+            if (nextFishingReset <= 0f) {
+                nextFishingCasts = FISHING_MAX_CASTS
+                nextFishingReset = FISHING_RESET_SECONDS
+            }
+        } else {
+            nextFishingReset = FISHING_RESET_SECONDS
+        }
+
+        // 11. Recarga anti-trampas de Memorama de Semillas (3 partidas cada 60 min con tiempo real)
+        var nextMemoryPlays = state.memoryPlaysRemaining.coerceIn(0, MEMORY_MAX_PLAYS)
+        var nextMemoryReset = state.memoryResetRemainingSeconds
+        if (nextMemoryPlays < MEMORY_MAX_PLAYS) {
+            nextMemoryReset -= safeDailyDelta
+            if (nextMemoryReset <= 0f) {
+                nextMemoryPlays = MEMORY_MAX_PLAYS
+                nextMemoryReset = MEMORY_RESET_SECONDS
+            }
+        } else {
+            nextMemoryReset = MEMORY_RESET_SECONDS
         }
 
         val banner = when {
@@ -547,6 +676,10 @@ object FarmGameEngine {
             dailyMissionsResetRemainingSeconds = remainingDaily,
             christmasTickets = nextChristmasTickets,
             christmasTicketsResetRemainingSeconds = remainingTicketsReset,
+            fishingCastsRemaining = nextFishingCasts,
+            fishingResetRemainingSeconds = nextFishingReset,
+            memoryPlaysRemaining = nextMemoryPlays,
+            memoryResetRemainingSeconds = nextMemoryReset,
             nextEntityId = nextEntityId,
             popups = activePopups,
             statusBanner = banner,
@@ -617,17 +750,20 @@ object FarmGameEngine {
                 statusBanner = "🦌✨ ¡Qué suerte! El Regalo Sorpresa del Reno te dio +1 Sol ☀ ($newDailyCount/$REINDEER_DAILY_SOLES_CAP hoy)"
             )
         } else {
-            val coinsReward = state.reindeerGiftCoinsReward
-            val detail = if (!underDailyCap) {
-                "Reno Festivo (tope $REINDEER_DAILY_SOLES_CAP☀/día)"
-            } else {
-                "Regalo del Reno Festivo"
+            val luckyCoinsDouble = state.petMutationOf(PetType.FESTIVE_REINDEER) == PetMutation.AFORTUNADA &&
+                random.nextDouble() < AFORTUNADA_DOUBLE_CHANCE
+            val coinsReward = state.reindeerGiftCoinsReward * if (luckyCoinsDouble) 2L else 1L
+            val detail = when {
+                luckyCoinsDouble -> "🍀 Reno Afortunado ×2 (Coins)"
+                !underDailyCap -> "Reno Festivo (tope $REINDEER_DAILY_SOLES_CAP☀/día)"
+                else -> "Regalo del Reno Festivo"
             }
             val popup = FloatingPopup(
                 id = state.nextEntityId,
                 tileIndex = anchorIdx,
-                coinsText = "🎁 +$coinsReward Coins",
+                coinsText = if (luckyCoinsDouble) "🍀🎁 +$coinsReward Coins" else "🎁 +$coinsReward Coins",
                 detailText = detail,
+                isMutated = luckyCoinsDouble,
                 createdAtMs = nowEpochMs
             )
             state.copy(
@@ -635,7 +771,11 @@ object FarmGameEngine {
                 activeSurpriseGift = null,
                 nextEntityId = nextId,
                 popups = (state.popups + popup).takeLast(8),
-                statusBanner = "🎁 ¡Abriste el Regalo Sorpresa del Reno! +$coinsReward Coins"
+                statusBanner = if (luckyCoinsDouble) {
+                    "🍀🎁 ¡Reno Afortunado ×2! Regalo Sorpresa duplicado: +$coinsReward Coins"
+                } else {
+                    "🎁 ¡Abriste el Regalo Sorpresa del Reno! +$coinsReward Coins"
+                }
             )
         }
     }
@@ -725,6 +865,207 @@ object FarmGameEngine {
         state.copy(lastMinigameOutcome = null)
 
     // =========================================================================
+    // MINIJUEGOS DEL RANCHO: PESCA EN EL ESTANQUE Y MEMORAMA DE SEMILLAS
+    // =========================================================================
+
+    fun consumeFishingCast(state: GameState): GameState {
+        if (state.fishingCastsRemaining <= 0) {
+            return state.copy(
+                statusBanner = "🎣 Sin lanzamientos. Se recargan 5 en ${formatTimer(state.fishingResetSecondsInt)}."
+            )
+        }
+        val wasFull = state.fishingCastsRemaining >= FISHING_MAX_CASTS
+        return state.copy(
+            fishingCastsRemaining = state.fishingCastsRemaining - 1,
+            fishingResetRemainingSeconds = if (wasFull) FISHING_RESET_SECONDS else state.fishingResetRemainingSeconds,
+            lastFishingOutcome = null
+        )
+    }
+
+    /**
+     * Resuelve un lanzamiento en Pesca en el Estanque:
+     * - Común: Monedas escaladas al nivel del granjero.
+     * - Raro (Dorado): Monedas + Boleto de Feria (si hay espacio) o 1 semilla rara aleatoria.
+     * - Cofre: Monedas + 1 Sol (probabilidad baja para proteger la economía).
+     */
+    fun finishFishingMiniGame(
+        state: GameState,
+        targetType: FishingTargetType,
+        caught: Boolean,
+        random: Random = Random.Default
+    ): GameState {
+        if (!caught) {
+            val msg = "🌊 ¡Se escapó ${targetType.displayName}! Intenta mantenerlo en la zona verde."
+            return state.copy(
+                lastFishingOutcome = FishingOutcome(
+                    targetType = targetType,
+                    caught = false,
+                    message = msg
+                ),
+                statusBanner = msg
+            )
+        }
+
+        val rarePool = SeedCatalog.normalShopSeeds.filter { it.rarity == CropRarity.RARE }
+        var coinsGained = 0L
+        var solesGained = 0
+        var ticketsGained = 0
+        var bonusSeedId: String? = null
+        val nextBag = state.seedBag.toMutableMap()
+
+        when (targetType) {
+            FishingTargetType.COMMON -> {
+                coinsGained = 55L + state.level * 30L
+            }
+            FishingTargetType.GOLDEN -> {
+                coinsGained = 85L + state.level * 42L
+                val giveTicket = state.christmasTickets < MAX_CHRISTMAS_TICKETS && random.nextDouble() < 0.60
+                if (giveTicket) {
+                    ticketsGained = 1
+                } else if (rarePool.isNotEmpty()) {
+                    val picked = rarePool[random.nextInt(rarePool.size)]
+                    bonusSeedId = picked.id
+                    nextBag[picked.id] = (nextBag[picked.id] ?: 0) + 1
+                }
+            }
+            FishingTargetType.CHEST -> {
+                coinsGained = 110L + state.level * 50L
+                solesGained = 1 // Estrictamente +1 Sol (protección económica)
+            }
+        }
+
+        val seedName = bonusSeedId?.let { SeedCatalog.getById(it)?.name }
+        val msg = buildString {
+            append("🎣 ¡Atrapaste ${targetType.displayName}! +$coinsGained Coins")
+            if (ticketsGained > 0) append(" • +$ticketsGained Boleto de Feria 🎟️")
+            if (seedName != null) append(" • +1× $seedName 🌱")
+            if (solesGained > 0) append(" • +$solesGained Sol ☀")
+        }
+
+        return state.copy(
+            coins = state.coins + coinsGained,
+            soles = state.soles + solesGained,
+            christmasTickets = (state.christmasTickets + ticketsGained).coerceAtMost(MAX_CHRISTMAS_TICKETS),
+            seedBag = nextBag,
+            selectedSeedId = state.selectedSeedId ?: bonusSeedId,
+            lastFishingOutcome = FishingOutcome(
+                targetType = targetType,
+                caught = true,
+                coinsGained = coinsGained,
+                solesGained = solesGained,
+                ticketsGained = ticketsGained,
+                bonusSeedId = bonusSeedId,
+                message = msg
+            ),
+            statusBanner = msg
+        )
+    }
+
+    fun clearFishingOutcome(state: GameState): GameState =
+        state.copy(lastFishingOutcome = null)
+
+    fun consumeMemoryPlay(state: GameState): GameState {
+        if (state.memoryPlaysRemaining <= 0) {
+            return state.copy(
+                statusBanner = "🃏 Sin partidas de Memorama. Se recargan 3 en ${formatTimer(state.memoryResetSecondsInt)}."
+            )
+        }
+        val wasFull = state.memoryPlaysRemaining >= MEMORY_MAX_PLAYS
+        return state.copy(
+            memoryPlaysRemaining = state.memoryPlaysRemaining - 1,
+            memoryResetRemainingSeconds = if (wasFull) MEMORY_RESET_SECONDS else state.memoryResetRemainingSeconds,
+            lastMemoryOutcome = null
+        )
+    }
+
+    /**
+     * Resuelve una partida de Memorama de Semillas:
+     * - Victoria: Monedas moderadas + 1 Boleto de Feria (o 1 semilla aleatoria).
+     * - Bono Perfecto (>15s restantes): +1 Sol adicional.
+     * - Tiempo agotado: pequeña consolación en Coins.
+     */
+    fun finishMemoryMiniGame(
+        state: GameState,
+        won: Boolean,
+        moves: Int,
+        remainingSeconds: Int,
+        random: Random = Random.Default
+    ): GameState {
+        val safeMoves = moves.coerceAtLeast(0)
+        val safeRem = remainingSeconds.coerceIn(0, MEMORY_DURATION_SECONDS)
+
+        if (!won) {
+            val consolation = 25L + state.level * 10L
+            val msg = "⏱️ ¡Se acabó el tiempo en Memorama! Consolación: +$consolation Coins"
+            return state.copy(
+                coins = state.coins + consolation,
+                lastMemoryOutcome = MemoryOutcome(
+                    won = false,
+                    moves = safeMoves,
+                    remainingSeconds = 0,
+                    perfectBonus = false,
+                    coinsGained = consolation,
+                    message = msg
+                ),
+                statusBanner = msg
+            )
+        }
+
+        val coinsGained = 80L + state.level * 35L
+        val perfectBonus = safeRem > MEMORY_PERFECT_BONUS_THRESHOLD_SECONDS
+        val solesGained = if (perfectBonus) 1 else 0
+
+        var ticketsGained = 0
+        var bonusSeedId: String? = null
+        val nextBag = state.seedBag.toMutableMap()
+
+        val giveTicket = state.christmasTickets < MAX_CHRISTMAS_TICKETS && random.nextDouble() < 0.65
+        if (giveTicket) {
+            ticketsGained = 1
+        } else {
+            val pool = SeedCatalog.normalShopSeeds.filter {
+                it.rarity == CropRarity.COMMON || it.rarity == CropRarity.RARE
+            }
+            if (pool.isNotEmpty()) {
+                val picked = pool[random.nextInt(pool.size)]
+                bonusSeedId = picked.id
+                nextBag[picked.id] = (nextBag[picked.id] ?: 0) + 1
+            }
+        }
+
+        val seedName = bonusSeedId?.let { SeedCatalog.getById(it)?.name }
+        val msg = buildString {
+            append("🃏 ¡Memorama completado en $safeMoves movs! +$coinsGained Coins")
+            if (ticketsGained > 0) append(" • +1 Boleto 🎟️")
+            if (seedName != null) append(" • +1× $seedName 🌱")
+            if (perfectBonus) append(" • ⭐ Bono Perfecto +1 Sol ☀")
+        }
+
+        return state.copy(
+            coins = state.coins + coinsGained,
+            soles = state.soles + solesGained,
+            christmasTickets = (state.christmasTickets + ticketsGained).coerceAtMost(MAX_CHRISTMAS_TICKETS),
+            seedBag = nextBag,
+            selectedSeedId = state.selectedSeedId ?: bonusSeedId,
+            lastMemoryOutcome = MemoryOutcome(
+                won = true,
+                moves = safeMoves,
+                remainingSeconds = safeRem,
+                perfectBonus = perfectBonus,
+                coinsGained = coinsGained,
+                solesGained = solesGained,
+                ticketsGained = ticketsGained,
+                bonusSeedId = bonusSeedId,
+                message = msg
+            ),
+            statusBanner = msg
+        )
+    }
+
+    fun clearMemoryOutcome(state: GameState): GameState =
+        state.copy(lastMemoryOutcome = null)
+
+    // =========================================================================
     // SISTEMA DE HUEVOS E INCUBADORA (CON SOLES Y DELTA SEGURO ANTI-TRAMPAS)
     // =========================================================================
 
@@ -743,20 +1084,26 @@ object FarmGameEngine {
             )
         }
 
-        val durationSec = eggType.hatchDurationSeconds.toFloat()
+        val durationSec = effectiveEggHatchDurationSeconds(state, eggType)
+        val hasCelestial = state.hasEquippedMutation(PetMutation.CELESTIAL)
         val egg = IncubatorEgg(
             id = state.nextEntityId,
             eggType = eggType,
             remainingSeconds = durationSec,
             totalDurationSeconds = durationSec
         )
+        val timerLabel = formatTimer(durationSec.roundToInt())
         return state.copy(
             soles = state.soles - eggType.costSoles,
             incubatorEggs = state.incubatorEggs + egg,
             dailyMissions = advanceMissions(state.dailyMissions, MissionType.INCUBATE_EGGS, 1),
             nextEntityId = state.nextEntityId + 1,
             lastHatchOutcome = null,
-            statusBanner = "🥚 ${eggType.displayName} puesto a incubar (${eggType.hatchDurationSeconds / 60} min)."
+            statusBanner = if (hasCelestial) {
+                "🥚 ${eggType.displayName} puesto a incubar ($timerLabel • ✨ Celestial -10%)."
+            } else {
+                "🥚 ${eggType.displayName} puesto a incubar ($timerLabel)."
+            }
         )
     }
 
@@ -950,31 +1297,41 @@ object FarmGameEngine {
                     petType = rolledPet,
                     isDuplicate = true,
                     refundedSoles = refund,
-                    message = msg
+                    message = msg,
+                    mutation = PetMutation.NORMAL
                 ),
                 statusBanner = msg
             )
         } else {
+            val rolledMutation = PetMutation.roll(random)
+            val nextPetMutations = state.petMutations + (rolledPet to rolledMutation)
             val canAutoEquip = state.equippedPets.size < state.petEquipSlotsUnlocked &&
                 (rolledPet.rarity != PetRarity.MYTHIC || state.equippedPets.none { it.rarity == PetRarity.MYTHIC })
             val nextEquipped = if (canAutoEquip) state.equippedPets + rolledPet else state.equippedPets
+            val initialCooldown = effectiveAbilityCooldown(state, rolledPet, mutationOverride = rolledMutation)
             val nextCooldowns = if (canAutoEquip) {
-                state.petCooldowns + (rolledPet to rolledPet.abilityCooldownSeconds)
+                state.petCooldowns + (rolledPet to initialCooldown)
             } else {
                 state.petCooldowns
             }
-            val msg = "🎉 ¡Eclosionó ${rolledPet.displayName} (${rolledPet.rarity.displayName})!"
+            val msg = if (rolledMutation != PetMutation.NORMAL) {
+                "🎉 ¡Eclosionó ${rolledPet.displayName} (${rolledPet.rarity.displayName}) • ✨ ${rolledMutation.displayName}!"
+            } else {
+                "🎉 ¡Eclosionó ${rolledPet.displayName} (${rolledPet.rarity.displayName})!"
+            }
             state.copy(
                 incubatorEggs = remainingEggs,
                 ownedPets = state.ownedPets + rolledPet,
                 equippedPets = nextEquipped,
+                petMutations = nextPetMutations,
                 petCooldowns = nextCooldowns,
                 lastHatchOutcome = HatchOutcome(
                     eggType = egg.eggType,
                     petType = rolledPet,
                     isDuplicate = false,
                     refundedSoles = 0,
-                    message = msg
+                    message = msg,
+                    mutation = rolledMutation
                 ),
                 statusBanner = msg
             )
@@ -1035,10 +1392,9 @@ object FarmGameEngine {
             )
         }
 
+        val maxCooldown = effectiveAbilityCooldown(state, pet)
         val nextCooldowns = state.petCooldowns.toMutableMap()
-        if (pet !in nextCooldowns) {
-            nextCooldowns[pet] = pet.abilityCooldownSeconds
-        }
+        nextCooldowns[pet] = (nextCooldowns[pet] ?: maxCooldown).coerceAtMost(maxCooldown)
         return state.copy(
             equippedPets = state.equippedPets + pet,
             petCooldowns = nextCooldowns,
@@ -1169,7 +1525,15 @@ object FarmGameEngine {
             0
         }
 
-        val advanced = tick(base, elapsedSeconds, nowMonotonicMs, random)
+        val offlineEfficiency = effectiveOfflineEfficiency(base)
+        val effectiveOfflineDelta = (elapsedSeconds * offlineEfficiency).coerceAtMost(MAX_OFFLINE_SECONDS)
+        val advanced = tick(
+            state = base,
+            deltaSeconds = effectiveOfflineDelta,
+            nowEpochMs = nowMonotonicMs,
+            random = random,
+            dailyTimerDeltaSeconds = elapsedSeconds
+        )
         val matureAfter = advanced.tiles.count { it.isMature }
         val eggsReadyAfter = advanced.incubatorEggs.count { it.isReady }
         val newlyMatured = (matureAfter - matureBefore).coerceAtLeast(0)
@@ -1353,6 +1717,9 @@ object FarmGameEngine {
 
         val def = SeedCatalog.getById(seedId) ?: return state
         val bestSprinkler = bestSprinklerForTile(rawTile, state.tiles)
+        val pigAlpha = state.alphaBonusFor(PetType.FORAGER_PIG)
+        val catAlpha = state.alphaBonusFor(PetType.LUCKY_CAT)
+        val reindeerAlpha = state.alphaBonusFor(PetType.FESTIVE_REINDEER)
         val tile = if (rawTile.rolledWeightKg == null) {
             rollMaturityTraits(
                 tile = rawTile,
@@ -1362,6 +1729,9 @@ object FarmGameEngine {
                 hasPig = state.hasPigEquipped,
                 hasCat = state.hasCatEquipped,
                 hasReindeer = state.hasReindeerEquipped,
+                pigAlphaBonus = pigAlpha,
+                catAlphaBonus = catAlpha,
+                reindeerAlphaBonus = reindeerAlpha,
                 random = random
             )
         } else {
@@ -1371,8 +1741,9 @@ object FarmGameEngine {
         val weightKg = tile.rolledWeightKg ?: def.minWeightKg
         val mutations = tile.mutations
         val multSum = CropMutation.sumMultiplier(mutations)
+        val foxAlpha = state.alphaBonusFor(PetType.CRYSTAL_FOX)
         val foxMutatedFactor = if (mutations.isNotEmpty() && state.hasFoxEquipped) {
-            1.0 + FOX_MUTATED_VALUE_BONUS
+            1.0 + FOX_MUTATED_VALUE_BONUS + foxAlpha
         } else {
             1.0
         }
@@ -1585,12 +1956,16 @@ object FarmGameEngine {
         hasPig: Boolean,
         hasCat: Boolean,
         hasReindeer: Boolean = false,
+        pigAlphaBonus: Double = 0.0,
+        catAlphaBonus: Double = 0.0,
+        reindeerAlphaBonus: Double = 0.0,
         random: Random = Random.Default
     ): TileState {
         val def = SeedCatalog.getById(seedId) ?: return tile
+        val effectiveCatBonus = if (hasCat) CAT_MUTATION_BONUS + catAlphaBonus else 0.0
         val mutationBonus = weather.mutationChanceBonus +
             (bestSprinkler?.mutationChanceBonus ?: 0.0) +
-            (if (hasCat) CAT_MUTATION_BONUS else 0.0)
+            effectiveCatBonus
 
         var mutations = tile.mutations
 
@@ -1604,9 +1979,9 @@ object FarmGameEngine {
 
         mutations = rollWeatherMutationForCrop(mutations, weather, mutationBonus, random)
 
-        // Mayor probabilidad de mutación Helado/Congelado (Baya de Escarcha +25% y Reno Festivo +10%)
-        val extraFrostChance = def.extraChillFreezeChance +
-            (if (hasReindeer) REINDEER_CHILL_MUTATION_BONUS else 0.0)
+        // Mayor probabilidad de mutación Helado/Congelado (Baya de Escarcha +25% y Reno Festivo +10% [+5% Alfa])
+        val effectiveReindeerChill = if (hasReindeer) REINDEER_CHILL_MUTATION_BONUS + reindeerAlphaBonus else 0.0
+        val extraFrostChance = def.extraChillFreezeChance + effectiveReindeerChill
         if (extraFrostChance > 0.0 && random.nextDouble() < extraFrostChance.coerceAtMost(0.85)) {
             mutations = CropMutation.applyMutation(mutations, CropMutation.CHILLED)
         }
@@ -1614,7 +1989,7 @@ object FarmGameEngine {
         val rawWeight = def.minWeightKg + random.nextDouble() * (def.maxWeightKg - def.minWeightKg)
         val mutationWeightFactor = mutations.fold(1.0) { acc, m -> acc * m.weightMultiplier }
         val sprinklerWeightFactor = 1.0 + (bestSprinkler?.weightBonus ?: 0.0)
-        val pigWeightFactor = if (hasPig) 1.0 + PIG_WEIGHT_BONUS else 1.0
+        val pigWeightFactor = if (hasPig) 1.0 + PIG_WEIGHT_BONUS + pigAlphaBonus else 1.0
 
         val totalWeight = rawWeight *
             weather.weightMultiplier *
@@ -1633,15 +2008,17 @@ object FarmGameEngine {
         tiles: List<TileState>,
         weather: WeatherType,
         hasCat: Boolean,
-        random: Random
+        catAlphaBonus: Double = 0.0,
+        random: Random = Random.Default
     ): List<TileState> {
         if (!weather.isSpecialEvent) return tiles
         return tiles.map { tile ->
             if (tile.seedId == null) return@map tile
             val bestSprinkler = bestSprinklerForTile(tile, tiles)
+            val effectiveCatBonus = if (hasCat) CAT_MUTATION_BONUS + catAlphaBonus else 0.0
             val bonus = (weather.mutationChanceBonus * 0.35) +
                 (bestSprinkler?.mutationChanceBonus ?: 0.0) * 0.5 +
-                (if (hasCat) CAT_MUTATION_BONUS * 0.4 else 0.0)
+                (effectiveCatBonus * 0.4)
 
             val nextMutations = rollWeatherMutationForCrop(
                 current = tile.mutations,

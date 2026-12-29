@@ -11,6 +11,7 @@ import com.granjapixel.domain.model.HarvestedCrop
 import com.granjapixel.domain.model.IncubatorEgg
 import com.granjapixel.domain.model.MissionDifficulty
 import com.granjapixel.domain.model.MissionType
+import com.granjapixel.domain.model.PetMutation
 import com.granjapixel.domain.model.PetRarity
 import com.granjapixel.domain.model.PetType
 import com.granjapixel.domain.model.ShopSlotState
@@ -50,6 +51,10 @@ object GameStateCodec {
         root.put("dailyMissionsResetRemainingSeconds", state.dailyMissionsResetRemainingSeconds.toDouble())
         root.put("christmasTickets", state.christmasTickets)
         root.put("christmasTicketsResetRemainingSeconds", state.christmasTicketsResetRemainingSeconds.toDouble())
+        root.put("fishingCastsRemaining", state.fishingCastsRemaining)
+        root.put("fishingResetRemainingSeconds", state.fishingResetRemainingSeconds.toDouble())
+        root.put("memoryPlaysRemaining", state.memoryPlaysRemaining)
+        root.put("memoryResetRemainingSeconds", state.memoryResetRemainingSeconds.toDouble())
         root.put("reindeerSolesEarnedToday", state.reindeerSolesEarnedToday)
         root.put("reindeerDailyCapResetRemainingSeconds", state.reindeerDailyCapResetRemainingSeconds.toDouble())
         state.activeSurpriseGift?.let { gift ->
@@ -144,9 +149,17 @@ object GameStateCodec {
         }
         root.put("incubatorEggs", incArr)
 
-        // Mascotas y cooldowns
+        // Mascotas, mutaciones y cooldowns
         root.put("ownedPets", JSONArray(state.ownedPets.map { it.name }))
         root.put("equippedPets", JSONArray(state.equippedPets.map { it.name }))
+        val mutObj = JSONObject()
+        state.ownedPets.forEach { pet ->
+            mutObj.put(pet.name, state.petMutationOf(pet).name)
+        }
+        state.petMutations.forEach { (pet, mut) ->
+            mutObj.put(pet.name, mut.name)
+        }
+        root.put("petMutations", mutObj)
         val cdObj = JSONObject()
         state.petCooldowns.forEach { (pet, sec) -> cdObj.put(pet.name, sec.toDouble()) }
         root.put("petCooldowns", cdObj)
@@ -347,6 +360,21 @@ object GameStateCodec {
                 equippedPets.add(p)
             }
 
+            val petMutations = mutableMapOf<PetType, PetMutation>()
+            ownedPets.forEach { pet -> petMutations[pet] = PetMutation.NORMAL }
+            root.optJSONObject("petMutations")?.let { mutObj ->
+                val keys = mutObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val pet = runCatching { PetType.valueOf(k) }.getOrNull()
+                    val mut = runCatching { PetMutation.valueOf(mutObj.optString(k, PetMutation.NORMAL.name)) }
+                        .getOrDefault(PetMutation.NORMAL)
+                    if (pet != null && pet in ownedPets) {
+                        petMutations[pet] = mut
+                    }
+                }
+            }
+
             val petCooldowns = mutableMapOf<PetType, Float>()
             root.optJSONObject("petCooldowns")?.let { cdObj ->
                 val keys = cdObj.keys()
@@ -444,6 +472,7 @@ object GameStateCodec {
                 petEquipSlotsUnlocked = petEquipSlotsUnlocked,
                 ownedPets = ownedPets,
                 equippedPets = equippedPets,
+                petMutations = petMutations,
                 petCooldowns = petCooldowns,
                 goldenEggPickups = goldenPickups,
                 activeSurpriseGift = activeSurpriseGift,
@@ -457,6 +486,12 @@ object GameStateCodec {
                 christmasTickets = root.optInt("christmasTickets", 3).coerceIn(0, 15),
                 christmasTicketsResetRemainingSeconds = root.optDouble("christmasTicketsResetRemainingSeconds", 86_400.0)
                     .toFloat().coerceIn(0f, 86_400f),
+                fishingCastsRemaining = root.optInt("fishingCastsRemaining", 5).coerceIn(0, 5),
+                fishingResetRemainingSeconds = root.optDouble("fishingResetRemainingSeconds", 1_800.0)
+                    .toFloat().coerceIn(0f, 1_800f),
+                memoryPlaysRemaining = root.optInt("memoryPlaysRemaining", 3).coerceIn(0, 3),
+                memoryResetRemainingSeconds = root.optDouble("memoryResetRemainingSeconds", 3_600.0)
+                    .toFloat().coerceIn(0f, 3_600f),
                 heaviestCropKg = root.optDouble("heaviestCropKg", 0.0),
                 totalHarvests = root.optInt("totalHarvests", 0),
                 nextEntityId = root.optLong("nextEntityId", 1L).coerceAtLeast(1L),
